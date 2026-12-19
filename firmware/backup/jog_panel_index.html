@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flying Probe Tester – Control</title>
+<!--
+  Control panel for the motion test firmware in src/main.cpp.
+  Open this file in Chrome or Edge (Web Serial is not in Firefox or Safari),
+  press Connect and pick the ESP32-C3's USB port. Close the PlatformIO serial
+  monitor first: only one program can hold the port.
+-->
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #fff; --text: #1d2330; --muted: #6b7280; --line: #e2e5ea;
+    --accent: #2563eb; --ok: #15803d; --err: #b91c1c; --warn: #b45309;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; gap: 12px; padding: 12px 20px; background: var(--card); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 17px; margin: 0; flex: 1; }
+  .pill { padding: 2px 10px; border-radius: 99px; font-size: 12px; font-weight: 600; }
+  .pill.on { background: #dcfce7; color: var(--ok); }
+  .pill.off { background: #f1f2f4; color: var(--muted); }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; padding: 16px 20px; max-width: 1200px; }
+  fieldset { border: 0; padding: 0; margin: 0; display: contents; }
+  fieldset:disabled .card:not(.log) { opacity: .55; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .card h2 { font-size: 14px; margin: 0 0 10px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .wide { grid-column: 1 / -1; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button { font: inherit; padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.stop { background: var(--err); border-color: var(--err); color: #fff; font-weight: 700; padding: 8px 22px; }
+  input[type=number], input[type=text] { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
+  input[type=number] { width: 80px; }
+  input[type=range] { flex: 1; min-width: 120px; }
+  .mode { font-size: 18px; font-weight: 600; margin: 0 0 12px; }
+  .servo { display: grid; grid-template-columns: 110px 1fr 80px 52px auto; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
+  .servo:first-of-type { border-top: 0; }
+  .servo .name { font-weight: 600; }
+  .servo .name small { display: block; font-weight: 400; color: var(--muted); }
+  .angle { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+  .hint { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
+  .stat { display: flex; gap: 24px; margin: 0 0 12px; }
+  .stat b { font-size: 18px; font-variant-numeric: tabular-nums; }
+  .stat span { display: block; color: var(--muted); font-size: 12px; }
+  #log { height: 260px; overflow-y: auto; background: #0f1420; color: #d1d5db; font: 12px/1.5 ui-monospace, monospace; padding: 8px 10px; border-radius: 6px; margin-bottom: 8px; white-space: pre-wrap; }
+  #log .out { color: #93c5fd; }
+  #log .err { color: #fca5a5; }
+  #log .sys { color: #9ca3af; font-style: italic; }
+  #cmd { flex: 1; }
+  .banner { margin: 16px 20px 0; padding: 10px 14px; border-radius: 8px; background: #fef3c7; color: var(--warn); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Flying Probe Tester</h1>
+  <span id="conn" class="pill off">Disconnected</span>
+  <button id="connect" class="primary">Connect</button>
+</header>
+
+<div id="unsupported" class="banner" hidden>
+  This browser has no Web Serial. Open this file in Chrome or Edge.
+</div>
+
+<main>
+  <fieldset id="controls" disabled>
+    <section class="card">
+      <h2>Mode</h2>
+      <p class="mode" id="mode">—</p>
+      <div class="row">
+        <button class="stop" data-cmd="STOP">STOP</button>
+        <button data-cmd="AUTO">Run auto test</button>
+        <button data-cmd="STATUS">Refresh</button>
+      </div>
+      <label class="hint"><input type="checkbox" id="poll" checked> Refresh status every second</label>
+    </section>
+
+    <section class="card">
+      <h2>Steppers (both move together)</h2>
+      <div class="stat">
+        <div><b id="steps-left">—</b><span>half-steps left</span></div>
+        <div><b id="coils">—</b><span>coils</span></div>
+      </div>
+      <div class="row">
+        <button data-step="-4076">−1 turn</button>
+        <button data-step="-1019">−¼</button>
+        <button data-step="-64">−64</button>
+        <button data-step="64">+64</button>
+        <button data-step="1019">+¼</button>
+        <button data-step="4076">+1 turn</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <input type="number" id="step-n" value="512" step="1">
+        <span class="hint" style="margin:0">half-steps</span>
+        <button id="step-go">Move</button>
+      </div>
+      <p class="hint">4076 half-steps = one turn. Servo commands are refused while the steppers move.</p>
+    </section>
+
+    <section class="card wide">
+      <h2>Servos</h2>
+      <div id="servos"></div>
+      <div class="servo">
+        <div class="name">All servos<small>staggered, 1.2 s</small></div>
+        <input type="range" id="all-range" min="600" max="2400" step="10" value="1500">
+        <input type="number" id="all-num" min="600" max="2400" step="10" value="1500">
+        <span class="angle" id="all-angle">90°</span>
+        <button id="all-centre">Centre all</button>
+      </div>
+      <p class="hint">Pulse range 600–2400 µs. The angle shown is an estimate (600 µs ≈ 0°, 2400 µs ≈ 180°).
+        Moving a servo slider stops the auto test.</p>
+    </section>
+  </fieldset>
+
+  <section class="card wide log">
+    <h2>Console</h2>
+    <div id="log"></div>
+    <form class="row" id="cmd-form">
+      <input type="text" id="cmd" placeholder="Type a command, e.g. SERVO 0 1500" autocomplete="off" disabled>
+      <button id="cmd-send" disabled>Send</button>
+    </form>
+  </section>
+</main>
+
+<script>
+const MIN_US = 600, MAX_US = 2400, MID_US = 1500;
+const SERVOS = [
+  { name: 'A left', gpio: 0 }, { name: 'A right', gpio: 1 },
+  { name: 'B left', gpio: 10 }, { name: 'B right', gpio: 20 },
+];
+const $ = (id) => document.getElementById(id);
+const angleOf = (us) => Math.round((us - MIN_US) / (MAX_US - MIN_US) * 180) + '°';
+
+// ---------- Serial ----------
+let port = null, reader = null, writer = null, readDone = null;
+const encoder = new TextEncoder();
+
+async function connect() {
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+  } catch (e) {
+    port = null;
+    if (e.name !== 'NotFoundError') log('Could not open port: ' + e.message, 'err');
+    return;
+  }
+  writer = port.writable.getWriter();
+  reader = port.readable.getReader();
+  readDone = readLoop();
+  setConnected(true);
+  log('Connected.', 'sys');
+  send('STATUS');
+}
+
+async function disconnect() {
+  if (!port) return;
+  try { await reader.cancel(); } catch {}
+  await readDone;
+  try { writer.releaseLock(); } catch {}
+  try { await port.close(); } catch {}
+  port = reader = writer = null;
+  setConnected(false);
+  log('Disconnected.', 'sys');
+}
+
+async function readLoop() {
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      for (const l of lines) handleLine(l.replace(/\r$/, ''));
+    }
+  } catch (e) {
+    log('Read error: ' + e.message, 'err');
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function send(cmd, quiet = false) {
+  if (!writer) return;
+  if (!quiet) log('> ' + cmd, 'out');
+  try {
+    await writer.write(encoder.encode(cmd + '\n'));
+  } catch (e) {
+    log('Write error: ' + e.message, 'err');
+  }
+}
+
+if ('serial' in navigator) {
+  navigator.serial.addEventListener('disconnect', (e) => {
+    if (e.target === port) disconnect();
+  });
+} else {
+  $('unsupported').hidden = false;
+  $('connect').disabled = true;
+}
+
+function setConnected(on) {
+  $('conn').textContent = on ? 'Connected' : 'Disconnected';
+  $('conn').className = 'pill ' + (on ? 'on' : 'off');
+  $('connect').textContent = on ? 'Disconnect' : 'Connect';
+  $('connect').className = on ? '' : 'primary';
+  $('controls').disabled = !on;
+  $('cmd').disabled = $('cmd-send').disabled = !on;
+  if (!on) $('mode').textContent = '—';
+}
+
+$('connect').onclick = () => (port ? disconnect() : connect());
+
+// ---------- Replies from the board ----------
+// Replies to the once-a-second STATUS poll update the panel but stay out of the console.
+let pollPending = false;
+
+function handleLine(line) {
+  let m;
+  const isStatus = /^OK mode=/.test(line) || /^\s+(servo \d|stepper:)/.test(line);
+  if ((m = line.match(/^OK mode=(.*)$/))) {
+    $('mode').textContent = m[1];
+  } else if ((m = line.match(/^\s+servo (\d) .*= (\d+) us/))) {
+    showServo(+m[1], +m[2]);
+  } else if ((m = line.match(/^\s+stepper: (-?\d+) half-steps left, coils (on|off)/))) {
+    $('steps-left').textContent = m[1];
+    $('coils').textContent = m[2];
+  } else if ((m = line.match(/^OK servo (\d) = (\d+) us/))) {
+    showServo(+m[1], +m[2]);
+    $('mode').textContent = 'MANUAL';
+  } else if ((m = line.match(/^OK all servos = (\d+) us/))) {
+    SERVOS.forEach((_, i) => showServo(i, +m[1]));
+    $('mode').textContent = 'MANUAL';
+  } else if (line === 'OK stopped' || line.startsWith('OK stepping')) {
+    $('mode').textContent = 'MANUAL';
+  }
+
+  if (isStatus && pollPending) {
+    if (/^\s+stepper:/.test(line)) pollPending = false;   // last line of a STATUS reply
+    return;
+  }
+  log(line, line.startsWith('ERR') ? 'err' : '');
+}
+
+setInterval(() => {
+  if (port && $('poll').checked && !pollPending) {
+    pollPending = true;
+    send('STATUS', true);
+    setTimeout(() => (pollPending = false), 3000);   // give up if a reply never comes
+  }
+}, 1000);
+
+// ---------- Servo controls ----------
+const dragging = [];
+
+// Sends the newest value at most every `ms`, and always sends the last one.
+function throttle(fn, ms) {
+  let last = 0, timer = null, pending;
+  return (v) => {
+    pending = v;
+    const wait = ms - (performance.now() - last);
+    if (wait <= 0) { last = performance.now(); fn(pending); }
+    else if (!timer) timer = setTimeout(() => { timer = null; last = performance.now(); fn(pending); }, wait);
+  };
+}
+
+SERVOS.forEach((s, i) => {
+  const row = document.createElement('div');
+  row.className = 'servo';
+  row.innerHTML = `
+    <div class="name">Servo ${i}<small>${s.name} · GPIO ${s.gpio}</small></div>
+    <input type="range" min="${MIN_US}" max="${MAX_US}" step="10" value="${MID_US}">
+    <input type="number" min="${MIN_US}" max="${MAX_US}" step="10" value="${MID_US}">
+    <span class="angle">90°</span>
+    <button>Centre</button>`;
+  $('servos').appendChild(row);
+  const [range, num] = row.querySelectorAll('input');
+  const sendServo = throttle((us) => send(`SERVO ${i} ${us}`), 60);
+  const setLocal = (us) => { range.value = num.value = us; row.querySelector('.angle').textContent = angleOf(us); };
+
+  range.addEventListener('pointerdown', () => (dragging[i] = true));
+  range.addEventListener('pointerup', () => (dragging[i] = false));
+  range.addEventListener('change', () => (dragging[i] = false));
+  range.addEventListener('input', () => { setLocal(+range.value); sendServo(+range.value); });
+  num.addEventListener('change', () => {
+    const us = Math.min(MAX_US, Math.max(MIN_US, +num.value || MID_US));
+    setLocal(us); send(`SERVO ${i} ${us}`);
+  });
+  row.querySelector('button').onclick = () => { setLocal(MID_US); send(`SERVO ${i} ${MID_US}`); };
+  SERVOS[i].setLocal = setLocal;
+  SERVOS[i].num = num;
+});
+
+function showServo(i, us) {
+  // Leave a slider alone while it is dragged, and a number box while it is typed in.
+  if (SERVOS[i] && !dragging[i] && document.activeElement !== SERVOS[i].num) {
+    SERVOS[i].setLocal(us);
+  }
+}
+
+// The "all" control sends only on release: ALL blocks the board for 1.2 s while it staggers the servos.
+const setAll = (us) => { $('all-range').value = $('all-num').value = us; $('all-angle').textContent = angleOf(us); };
+$('all-range').addEventListener('input', () => setAll(+$('all-range').value));
+$('all-range').addEventListener('change', () => send(`ALL ${$('all-range').value}`));
+$('all-num').addEventListener('change', () => {
+  const us = Math.min(MAX_US, Math.max(MIN_US, +$('all-num').value || MID_US));
+  setAll(us); send(`ALL ${us}`);
+});
+$('all-centre').onclick = () => { setAll(MID_US); send(`ALL ${MID_US}`); };
+
+// ---------- Other buttons ----------
+document.querySelectorAll('[data-cmd]').forEach((b) => (b.onclick = () => send(b.dataset.cmd)));
+document.querySelectorAll('[data-step]').forEach((b) => (b.onclick = () => send(`STEP ${b.dataset.step}`)));
+$('step-go').onclick = () => send(`STEP ${Math.trunc(+$('step-n').value) || 0}`);
+
+// Esc anywhere stops everything.
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && port) send('STOP'); });
+
+// ---------- Console ----------
+function log(text, cls = '') {
+  const el = $('log');
+  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 20;
+  const line = document.createElement('div');
+  if (cls) line.className = cls;
+  line.textContent = text;
+  el.appendChild(line);
+  while (el.childElementCount > 500) el.firstChild.remove();
+  if (atBottom) el.scrollTop = el.scrollHeight;
+}
+
+const cmdHistory = [];
+let histPos = 0;
+$('cmd-form').onsubmit = (e) => {
+  e.preventDefault();
+  const cmd = $('cmd').value.trim();
+  if (!cmd) return;
+  cmdHistory.push(cmd); histPos = cmdHistory.length;
+  if (cmd.toUpperCase() === 'STATUS') pollPending = false;   // show a typed STATUS in full
+  send(cmd);
+  $('cmd').value = '';
+};
+$('cmd').addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowUp' && histPos > 0) $('cmd').value = cmdHistory[--histPos];
+  else if (e.key === 'ArrowDown') $('cmd').value = cmdHistory[++histPos] ?? (histPos = cmdHistory.length, '');
+  else return;
+  e.preventDefault();
+});
+
+log('Close the PlatformIO serial monitor, then press Connect and choose the ESP32-C3 port.', 'sys');
+</script>
+</body>
+</html>

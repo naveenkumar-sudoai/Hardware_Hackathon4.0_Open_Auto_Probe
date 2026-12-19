@@ -1,0 +1,5 @@
+﻿Designator,Footprint,Quantity,Value,LCSC Part #
+"_4, _3, _2, ",,4,,
+GND 3V3,JWT_A3963_1x02_P3.96mm_Vertical,1,Conn_01x02_Pin,
+"R1, R3",0805,2,10k,
+"TP1, TP10, TP11, TP12, TP13, TP14, TP15, TP16, TP17, TP18, TP2, TP5, TP6, TP7, TP8, TP9",TestPoint_Pad_4.0x4.0mm,16,TestPoint,

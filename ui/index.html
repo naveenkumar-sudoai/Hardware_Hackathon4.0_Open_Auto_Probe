@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flying Probe Tester</title>
+<!--
+  Load a board's Gerbers, build a probe test plan, and run it on the simulator or on the
+  real tester (Chrome or Edge: Web Serial). Close the PlatformIO serial monitor first.
+-->
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header>
+  <h1>Flying Probe Tester</h1>
+  <div class="seg" id="mode">
+    <button data-mode="sim" class="on">Simulation</button>
+    <button data-mode="serial">Machine</button>
+  </div>
+  <button id="connect" class="primary" hidden>Connect</button>
+  <span id="conn" class="pill off" hidden>Disconnected</span>
+  <span id="conn-msg" class="conn-msg" hidden></span>
+  <span class="spacer"></span>
+  <span id="readout" class="readout"></span>
+</header>
+
+<div class="layout">
+  <aside class="left">
+    <section>
+      <h2><span class="num">1</span> Board</h2>
+      <label class="drop" id="drop">
+        <input type="file" id="files" multiple accept=".zip,.gbr,.ger,.gtl,.gbl,.gts,.gbs,.gko,.gm1,.gto,.drl,.xln,.txt,.g1,.g2,.g3,.g4">
+        <b>Drop Gerbers here</b> or click to choose
+        <small>A zip, or the copper, mask, outline and drill files</small>
+      </label>
+      <button id="demo" class="link">Load the demo board</button>
+      <div id="board-info" class="info" hidden></div>
+    </section>
+
+    <section>
+      <h2><span class="num">2</span> Placement</h2>
+      <div class="grid2">
+        <label>Rotation
+          <select id="rot"><option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select>
+        </label>
+        <label>Thickness <span class="unit"><input type="number" id="thick" value="1.6" step="0.1" min="0.4" max="3.2"> mm</span></label>
+        <label>Offset X <span class="unit"><input type="number" id="offx" value="0" step="0.1"> mm</span></label>
+        <label>Offset Y <span class="unit"><input type="number" id="offy" value="0" step="0.1"> mm</span></label>
+      </div>
+      <p class="hint">The board's lower-left corner sits against the fence corner. Use the offsets to fine-tune.</p>
+      <p id="fit" class="warn" hidden></p>
+    </section>
+
+    <section>
+      <h2><span class="num">3</span> Test plan</h2>
+      <label class="check"><input type="checkbox" id="opt-cont" checked> Continuity inside each net</label>
+      <label class="check"><input type="checkbox" id="opt-iso" checked> Isolation between neighbouring nets</label>
+      <div class="grid2">
+        <label>Neighbour gap <span class="unit"><input type="number" id="opt-gap" value="1.0" step="0.1" min="0"> mm</span></label>
+        <label>Pass below <span class="unit"><input type="number" id="opt-cmax" value="10" step="1" min="0"> Ω</span></label>
+        <label>Isolated above <span class="unit"><input type="number" id="opt-imin" value="1000" step="100" min="0"> Ω</span></label>
+        <label>Overtravel <span class="unit"><input type="number" id="opt-over" value="0.8" step="0.1" min="0" max="3"> mm</span></label>
+        <label>Lift between <span class="unit"><input type="number" id="opt-lift" value="5" step="0.5" min="1"> mm</span></label>
+        <label>Arm speed <span class="unit"><input type="number" id="opt-speed" value="60" step="5" min="5" max="200"> mm/s</span></label>
+        <label title="Smallest gap the planner allows between the two heads. Lower it only once you know how accurately your servos position.">Head clearance <span class="unit"><input type="number" id="opt-clear" value="1.5" step="0.1" min="0.5" max="5"> mm</span></label>
+        <label title="Tips may land off-centre on a pad to make room, but stay this far inside its edge.">Pad edge margin <span class="unit"><input type="number" id="opt-margin" value="0.35" step="0.05" min="0.1" max="2"> mm</span></label>
+      </div>
+      <button id="build" class="primary wide" disabled>Build plan</button>
+      <div id="plan-info" class="info" hidden></div>
+    </section>
+
+    <section>
+      <h2><span class="num">4</span> Run</h2>
+      <div class="row">
+        <button id="start" class="primary" disabled>Start</button>
+        <button id="pause" disabled>Pause</button>
+        <button id="stop" class="danger" disabled>Stop</button>
+        <label class="inline" id="speedup-wrap">Sim speed
+          <select id="speedup"><option>1</option><option>2</option><option selected>5</option><option>20</option><option>100</option></select>×
+        </label>
+      </div>
+      <div id="faults-box" class="faults">
+        <div class="row">
+          <button id="fault-add" disabled>Inject faults</button>
+          <button id="fault-clear" disabled>Clear</button>
+        </div>
+        <p class="hint">Adds a random open and a random short to the simulated board, to see the tester find them.</p>
+        <ul id="fault-list"></ul>
+      </div>
+    </section>
+  </aside>
+
+  <main class="center">
+    <canvas id="view"></canvas>
+    <div class="legend">
+      <span><i style="background:#2563eb"></i>Probe A</span>
+      <span><i style="background:#ea580c"></i>Probe B</span>
+      <span><i style="background:#fff;border:1px solid #999"></i>Test point</span>
+      <span><i style="background:#22c55e"></i>Pass</span>
+      <span><i style="background:#dc2626"></i>Fail</span>
+      <span><i style="background:#6b7280"></i>Out of reach</span>
+      <label><input type="checkbox" id="show-reach"> Reach</label>
+    </div>
+    <div class="hover" id="hover" hidden></div>
+    <div class="tips">Scroll to zoom · drag to pan · double-click to reset · Shift+click: probe A here · Alt+click: probe B here</div>
+  </main>
+
+  <aside class="right">
+    <div class="tabs" id="tabs">
+      <button data-tab="results" class="on">Results</button>
+      <button data-tab="machine">Machine</button>
+      <button data-tab="console">Console</button>
+    </div>
+
+    <div class="tab" id="tab-results">
+      <div id="summary" class="summary">No plan yet.</div>
+      <div class="row">
+        <label class="check"><input type="checkbox" id="fails-only"> Failures only</label>
+        <span class="spacer"></span>
+        <button id="csv" disabled>Export CSV</button>
+      </div>
+      <div class="table-wrap">
+        <table id="results"><thead><tr><th>#</th><th>Test</th><th>Net</th><th>Probe A → B</th><th>Ω</th><th></th></tr></thead><tbody></tbody></table>
+      </div>
+    </div>
+
+    <div class="tab" id="tab-machine" hidden>
+      <div class="row">
+        <button data-act="home">Home</button>
+        <button data-act="zup">Z up</button>
+        <button data-act="ztouch">Z to board</button>
+        <button data-act="meas">Measure</button>
+        <button data-act="stop" class="danger">Stop</button>
+      </div>
+      <p id="meas-out" class="meas-out"></p>
+      <h3>Calibration (machine only)</h3>
+      <ol class="hint steps">
+        <li>Fit the arms. With <b>Home</b>, each arm should sit in the CAD pose: probe A's tip 53.9 mm right of and 19.1 mm above the fence corner.</li>
+        <li>If an arm is off, nudge its servos with the sliders until it is, then press <b>Set A home</b> / <b>Set B home</b>.</li>
+        <li>If a servo turns the wrong way when moving to a point, flip its sign: <code>CAL SERVO n 1500 -10</code>.</li>
+        <li>Z: <b>+1 mm</b> must lower the probes. If it raises them, send <code>CAL Z 108.12 -1</code>.</li>
+      </ol>
+      <div id="servo-sliders"></div>
+      <div class="row">
+        <button data-act="calA">Set A home</button>
+        <button data-act="calB">Set B home</button>
+        <button data-act="cal">Show calibration</button>
+      </div>
+      <div class="row">
+        Z jog:
+        <button data-step="-1081">−10 mm</button>
+        <button data-step="-108">−1 mm</button>
+        <button data-step="108">+1 mm</button>
+        <button data-step="1081">+10 mm</button>
+      </div>
+    </div>
+
+    <div class="tab" id="tab-console" hidden>
+      <div id="log"></div>
+      <form class="row" id="cmd-form">
+        <input type="text" id="cmd" placeholder="Command, e.g. STATUS or CAL" autocomplete="off">
+        <button>Send</button>
+      </form>
+    </div>
+  </aside>
+</div>
+
+<script src="js/geometry.js"></script>
+<script src="js/gerber.js"></script>
+<script src="js/zip.js"></script>
+<script src="js/board.js"></script>
+<script src="js/machine.js"></script>
+<script src="js/view.js"></script>
+<script src="js/demo.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
